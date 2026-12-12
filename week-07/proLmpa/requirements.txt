@@ -1,0 +1,14 @@
+# week-06 기존
+langchain-anthropic>=0.3.0
+langchain-core>=0.3.0
+langchain>=0.3.0
+langgraph>=0.2.0
+python-dotenv==1.2.4
+requests==2.32.3
+
+# week-07 추가
+arize-phoenix>=22.0.0
+arize-phoenix-otel>=0.17.3
+openinference-instrumentation-langchain>=0.1.93
+opentelemetry-sdk>=1.46.1
+opentelemetry-exporter-otlp>=1.46.1
