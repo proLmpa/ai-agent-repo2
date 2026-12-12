@@ -18,6 +18,9 @@ from langchain_core.tools import tool
 # week-07: 환경변수로 최대 행 수 제어
 _MAX_ROWS = int(os.environ.get("MAX_TOOL_ROWS", "100"))
 
+# 기법 2: 분석 불필요 필드 제거 (TRIM_FIELDS=1 시 활성화)
+_TRIM_FIELDS = os.environ.get("TRIM_FIELDS", "0") == "1"
+
 
 def _http_get_with_retry(url: str, params: dict, max_retries: int = 3) -> tuple:
     """재시도 포함 HTTP GET. (response, retry_count, call_time_str, elapsed_sec) 반환.
@@ -142,10 +145,16 @@ def search_apartment_rentals(
         deal_kind = "전세" if monthly_rent.strip() == "0" else "월세"
 
         rent_str = f"보증금 {deposit.strip()}만원" if deal_kind == "전세" else f"보증금 {deposit.strip()}만원 / 월세 {monthly_rent.strip()}만원"
-        rows.append(
-            f"법정동={umd} 아파트명={apt} 전용면적(㎡)={area} 층({floor_}층 ({build_yr}건축년도년) | "
-            f"거래유형={deal_kind} | {rent_str} | 계약일={yr}/{mo}/{day}"
-        )
+        if _TRIM_FIELDS:
+            rows.append(
+                f"법정동={umd} 아파트명={apt} 전용면적(㎡)={area} 층={floor_}층 ({build_yr}년) | "
+                f"{rent_str} | 계약일={yr}/{mo}/{day}"
+            )
+        else:
+            rows.append(
+                f"법정동={umd} 아파트명={apt} 전용면적(㎡)={area} 층({floor_}층 ({build_yr}건축년도년) | "
+                f"거래유형={deal_kind} | {rent_str} | 계약일={yr}/{mo}/{day}"
+            )
 
     return header + "\n".join(rows)
 
@@ -234,11 +243,17 @@ def search_apartment_sales(
         build_yr = item.findtext("buildYear", "")
         seller = item.findtext("slerGbn", "")
         buyer = item.findtext("buyerGbn", "")
-        rows.append(
-            f"법정동={umd} 아파트명={apt} 전용면적(㎡)={area} 층({floor_}층 ({build_yr}건축년도년) | "
-            f"거래금액(만원)={amount.strip()}만원 | 거래유형={dealing_gbn} | "
-            f"매도 {seller} → 매수 {buyer} | 계약일={yr}/{mo}/{day}"
-        )
+        if _TRIM_FIELDS:
+            rows.append(
+                f"법정동={umd} 아파트명={apt} 전용면적(㎡)={area} 층={floor_}층 ({build_yr}년) | "
+                f"거래금액={amount.strip()}만원 | 계약일={yr}/{mo}/{day}"
+            )
+        else:
+            rows.append(
+                f"법정동={umd} 아파트명={apt} 전용면적(㎡)={area} 층({floor_}층 ({build_yr}건축년도년) | "
+                f"거래금액(만원)={amount.strip()}만원 | 거래유형={dealing_gbn} | "
+                f"매도 {seller} → 매수 {buyer} | 계약일={yr}/{mo}/{day}"
+            )
 
     return header + "\n".join(rows)
 

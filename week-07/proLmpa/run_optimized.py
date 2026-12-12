@@ -142,7 +142,7 @@ def format_run_log(scenario: dict, runs: list, elapsed: float) -> str:
 
 
 def main():
-    tracer = setup_tracing("realestate-optimized")
+    tracer, tracer_provider = setup_tracing("realestate-optimized")
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     log_lines = [
@@ -179,6 +179,9 @@ def main():
     out_path = Path(__file__).parent / "optimized_log.md"
     out_path.write_text("\n".join(log_lines), encoding="utf-8")
     print(f"\n최적화 로그 저장 완료 → {out_path}")
+
+    if tracer_provider:
+        tracer_provider.shutdown()
 
 
 if __name__ == "__main__":

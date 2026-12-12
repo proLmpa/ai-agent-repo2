@@ -8,14 +8,17 @@ from opentelemetry import trace
 
 
 def setup_tracing(project_name: str):
-    """Phoenix register() + LangChainInstrumentor를 초기화하고 tracer를 반환한다.
+    """Phoenix register() + LangChainInstrumentor를 초기화하고 (tracer, provider)를 반환한다.
 
     Args:
         project_name: Phoenix UI에 표시될 프로젝트 이름.
 
     Returns:
-        opentelemetry.trace.Tracer 인스턴스.
+        (opentelemetry.trace.Tracer, tracer_provider | None) 튜플.
+        tracer_provider는 프로세스 종료 전 .shutdown()으로 span을 flush해야 한다.
+        Phoenix 연결 실패 시 provider는 None.
     """
+    tracer_provider = None
     try:
         from phoenix.otel import register
         from openinference.instrumentation.langchain import LangChainInstrumentor
@@ -30,4 +33,4 @@ def setup_tracing(project_name: str):
         # Phoenix 서버가 없어도 에이전트 실행은 계속
         print(f"[tracing] Phoenix 연결 실패 (비필수): {e}")
 
-    return trace.get_tracer(__name__)
+    return trace.get_tracer(__name__), tracer_provider

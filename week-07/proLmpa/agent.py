@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 
 from tools import (
@@ -32,17 +32,38 @@ MODEL_NAME = os.environ.get("AGENT_MODEL", "anthropic:claude-sonnet-4-6")
 TOOL_CALL_LIMIT = 5
 GLOBAL_STEP_LIMIT = 20
 
+# 기법 3: Prompt Caching
+_USE_CACHE = os.environ.get("USE_PROMPT_CACHE", "0") == "1"
+# 기법 4: ToolMessage 히스토리 트리밍
+_TRIM_HISTORY = os.environ.get("TRIM_TOOL_HISTORY", "0") == "1"
+
 # langchain>=1.0 uses create_agent; earlier versions use create_react_agent
+# pre_model_hook is langgraph-only — bypass create_agent when it's needed
 try:
     from langchain.agents import create_agent as _create_agent
-
-    def _build_agent(model, tools, system_prompt, checkpointer):
-        return _create_agent(model=model, tools=tools, system_prompt=system_prompt, checkpointer=checkpointer)
+    _HAS_CREATE_AGENT = True
 except ImportError:
-    from langgraph.prebuilt import create_react_agent as _create_react_agent
+    _HAS_CREATE_AGENT = False
 
-    def _build_agent(model, tools, system_prompt, checkpointer):
+try:
+    from langgraph.prebuilt import create_react_agent as _create_react_agent
+    _HAS_CREATE_REACT_AGENT = True
+except ImportError:
+    _HAS_CREATE_REACT_AGENT = False
+
+
+def _build_agent(model, tools, system_prompt, checkpointer, pre_model_hook=None):
+    # pre_model_hook requires langgraph's create_react_agent
+    if pre_model_hook is not None and _HAS_CREATE_REACT_AGENT:
+        return _create_react_agent(
+            model=model, tools=tools, prompt=system_prompt,
+            checkpointer=checkpointer, pre_model_hook=pre_model_hook,
+        )
+    if _HAS_CREATE_AGENT:
+        return _create_agent(model=model, tools=tools, system_prompt=system_prompt, checkpointer=checkpointer)
+    if _HAS_CREATE_REACT_AGENT:
         return _create_react_agent(model=model, tools=tools, prompt=system_prompt, checkpointer=checkpointer)
+    raise ImportError("Neither langchain.agents.create_agent nor langgraph.prebuilt.create_react_agent is available")
 
 SYSTEM_PROMPT = """당신은 한국 부동산 실거래가 분석 전문가입니다.
 사용자의 주거 조건에 맞는 실거래 데이터를 조회하고 시장 통계와 함께 분석을 제공합니다.
@@ -54,17 +75,6 @@ SYSTEM_PROMPT = """당신은 한국 부동산 실거래가 분석 전문가입�
 - 학군, 소음 수준, 채광, 주변 편의시설 등은 API로 확인할 수 없습니다.
   해당 조건이 있으면 확인 가능한 조건의 결과를 먼저 제공하고,
   확인하지 못한 조건을 명시한 뒤 종료합니다.
-
-## 지역코드 참고 (법정동코드 앞 5자리)
-- 서울 종로구: 11110 | 서울 중구: 11140 | 서울 용산구: 11170
-- 서울 성동구: 11200 | 서울 광진구: 11215 | 서울 동대문구: 11230
-- 서울 중랑구: 11260 | 서울 성북구: 11290 | 서울 강북구: 11305
-- 서울 도봉구: 11320 | 서울 노원구: 11350 | 서울 은평구: 11380
-- 서울 서대문구: 11410 | 서울 마포구: 11440 | 서울 양천구: 11470
-- 서울 강서구: 11500 | 서울 구로구: 11530 | 서울 금천구: 11545
-- 서울 영등포구: 11560 | 서울 동작구: 11590 | 서울 관악구: 11620
-- 서울 서초구: 11650 | 서울 강남구: 11680 | 서울 송파구: 11710
-- 서울 강동구: 11740
 
 ## 한국부동산원 통계 조회 절차
 - 통계 데이터가 필요한 경우 반드시 list_statistics_tables를 먼저 호출해
@@ -81,11 +91,47 @@ SYSTEM_PROMPT = """당신은 한국 부동산 실거래가 분석 전문가입�
 
 memory = MemorySaver()
 
+
+def _trim_tool_history_hook(state: dict) -> dict:
+    """이전 턴의 ToolMessage 및 tool_calls AIMessage를 LLM 입력에서 제거한다.
+
+    AIMessage(tool_calls 보유) + ToolMessage 쌍을 함께 제거해
+    chat history 유효성(tool_call↔ToolMessage 1:1 대응) 을 유지한다.
+    상태(MemorySaver)는 변경하지 않음.
+    """
+    messages = state.get("messages", [])
+    last_human_idx = max(
+        (i for i, m in enumerate(messages) if getattr(m, "type", "") == "human"),
+        default=-1,
+    )
+    trimmed = []
+    for i, m in enumerate(messages):
+        if i < last_human_idx:
+            # 이전 턴: ToolMessage와 tool_calls가 있는 AIMessage 모두 제거
+            if isinstance(m, ToolMessage):
+                continue
+            if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                continue
+        trimmed.append(m)
+    return {"llm_input_messages": trimmed}
+
+
+# 기법 3: 캐시 적용 여부에 따라 프롬프트 입력 형식 분기
+if _USE_CACHE:
+    _prompt_input = SystemMessage(content=[{
+        "type": "text",
+        "text": SYSTEM_PROMPT,
+        "cache_control": {"type": "ephemeral"},
+    }])
+else:
+    _prompt_input = SYSTEM_PROMPT
+
 _agent = _build_agent(
     model=MODEL_NAME,
     tools=[search_apartment_rentals, search_apartment_sales, list_statistics_tables, get_statistics_data],
-    system_prompt=SYSTEM_PROMPT,
+    system_prompt=_prompt_input,
     checkpointer=memory,
+    pre_model_hook=_trim_tool_history_hook if _TRIM_HISTORY else None,
 )
 
 
